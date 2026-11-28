@@ -392,7 +392,7 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
       <!-- ───────── BARBERO · REGISTRAR ───────── -->
       <section id="v-registrar" class="view hidden">
         <div class="narrow">
-          <div class="tabs" id="rtabs"><button data-r="cut" class="on">Corte</button><button data-r="prod">Producto</button><button data-r="acct">Mi cuenta</button></div>
+          <div class="tabs" id="rtabs"><button data-r="cut" class="on">Corte</button><button data-r="prod">Producto</button><button data-r="acct">Mis productos</button></div>
 
           <div id="r-cut" class="rpage on"><div class="panel pad">
             <input id="cutPrice" class="amount" type="number" inputmode="numeric" min="1" step="500" placeholder="$0" aria-label="Precio del corte">
@@ -416,8 +416,9 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
           </div></div>
 
           <div id="r-acct" class="rpage"><div class="panel pad">
+            <div class="hint" style="margin:0 0 10px">Solo para productos que te tomas o te llevas. <b>Si necesitas efectivo, usa Retirar efectivo en Mi turno.</b></div>
             <input id="accountAmount" class="amount" type="number" inputmode="numeric" min="1" step="100" placeholder="$0" aria-label="Monto">
-            <div class="field"><label for="accountDesc">¿Qué sacaste?</label><input id="accountDesc" class="input" maxlength="60" placeholder="Red Bull"></div>
+            <div class="field"><label for="accountDesc">¿Qué producto sacaste?</label><input id="accountDesc" class="input" maxlength="60" placeholder="Red Bull, cera, bebida…"></div>
             <button id="saveAccountChargeBtn" class="primary">Anotar a mi cuenta</button>
             <div class="hint">No es venta y no genera comisión</div>
           </div></div>
@@ -1331,6 +1332,12 @@ async function saveProduct() {
   finally { b.disabled = false; }
 }
 async function saveAccountCharge() {
+  const _d = ($('accountDesc').value || '').toLowerCase();
+  if (/adelanto|efectivo|plata|dinero|prestamo|préstamo/.test(_d)) {
+    toast('Para sacar efectivo usa "Retirar efectivo" en Mi turno', 'err');
+    return;
+  }
+
   const description = $('accountDesc').value.trim(), amount = Number($('accountAmount').value);
   if (!description || !amount) return toast('Completa qué sacaste y el monto', 'err');
   try {
