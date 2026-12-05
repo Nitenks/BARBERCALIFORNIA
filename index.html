@@ -329,6 +329,8 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
         <div class="h2row"><h2>Efectivo en caja</h2><small id="cajaSaldoMeta"></small></div>
         <div id="cajaBox" class="panel rows"></div>
         <div class="note">Lo que los barberos ya entregaron, menos lo que sacaron ellos y lo que retiraste tú.</div>
+        <div class="h2row"><h2>Arriendos de sillón</h2><small id="arrMeta"></small></div>
+        <div id="arrRows" class="panel rows"></div>
         <div id="debtWarn" class="warn hidden"></div>
         <div class="grid g2">
           <div><div class="h2row"><h2>Deuda de caja</h2><small id="debtMeta"></small></div><div id="debtRows" class="panel rows"></div><div class="note">Plata que el barbero cobró y aún no entrega a la casa. Registra aquí cada entrega.</div></div>
@@ -596,12 +598,12 @@ async function boot() {
     if (!st.profile) throw new Error('Tu usuario no tiene perfil asignado.');
     if (isOwner()) {
       [st.barbers, st.branches] = await Promise.all([
-        api('barbers?select=id,name,branch_id,active&active=eq.true&order=name'),
+        api('barbers?select=id,name,branch_id,active,monthly_rent&active=eq.true&order=name'),
         api('branches?select=id,code,name&order=name')
       ]);
     } else if (st.profile.role === 'barber') {
       [st.barbers, st.branches] = await Promise.all([
-        api('barbers?select=id,name,branch_id,active&id=eq.' + encodeURIComponent(st.profile.barber_id)),
+        api('barbers?select=id,name,branch_id,active,monthly_rent&id=eq.' + encodeURIComponent(st.profile.barber_id)),
         api('branches?select=id,code,name&order=name')
       ]);
     } else throw new Error('Tu cuenta está pendiente de habilitación.');
@@ -683,7 +685,7 @@ async function load(base) {
   try {
     if (base === 'inicio') { renderInicio(await ensureRange()); ensureDebts().then(() => renderPendientes()).catch(() => {}); ensureInventory().then(() => renderPendientes()).catch(() => {}); }
     else if (base === 'barberos') { const r = await ensureRange(); st.detail ? renderBarberDetail(r) : renderBarberList(r); ensureDebts().then(() => { if (st.route !== 'barberos') return; if (st.detail) renderBarberDetail(st.range); else renderBarberList(st.range); }).catch(() => {}); }
-    else if (base === 'caja') { renderCaja(await ensureRange()); loadCaja(); renderDebts(); loadPayHistory(); }
+    else if (base === 'caja') { renderCaja(await ensureRange()); loadCaja(); loadArriendos(); renderDebts(); loadPayHistory(); }
     else if (base === 'utilidad') { await loadUtilidad(); }
     else if (base === 'stock') { await loadStock(); }
     else if (base === 'correcciones') { await loadFixes(); }
@@ -743,6 +745,9 @@ async function ensureRange(force) {
 }
 const scoped = rows => st.branch === 'all' ? rows : rows.filter(x => x.branch_id === st.branch);
 const cutEarned = x => x.base_commission != null ? Number(x.base_commission) : Number(x.price || 0) * 0.5;
+
+const esArrendatario = b => Number(b?.monthly_rent || 0) > 0;
+const mesActual = () => cap(new Date().toLocaleDateString('es-CL', { month: 'long', year: 'numeric' }));
 
 // Caja de un barbero: saldo acumulado, no del período
 function cajaBarbero(moves) {
@@ -958,6 +963,9 @@ function renderReport(el, b, cuts, products, r, owner) {
   const misMoves = (r.moves || []).filter(x => x.barber_id === b.id);
   const cj = r.moves ? cajaBarbero(misMoves) : null;
   const deuda = Number(st.debts?.[b.id]?.debt || 0);
+  const arr = esArrendatario(b);
+  const mesIni = new Date().toISOString().slice(0, 7) + '-01';
+  const pagado = sum((r.moves || []).filter(x => x.barber_id === b.id && x.kind === 'arriendo' && String(x.period || '').slice(0, 10) === mesIni), 'amount');
   const all = [...cuts.map(x => ({ ...x, _k:'cut' })), ...products.map(x => ({ ...x, _k:'prod' }))]
     .sort((a, z) => String(z.business_date).localeCompare(String(a.business_date)) || String(z.created_at).localeCompare(String(a.created_at)));
   lastReport = { b, m, all, from: r.from, to: r.to };
@@ -970,12 +978,17 @@ function renderReport(el, b, cuts, products, r, owner) {
     <div class="grid g32">
       <div class="panel"><div class="hero"><div class="lbl">Facturación</div><div class="big">${money(m.gross)}</div><div class="sub">${plural(m.nCuts, 'corte')} · ${plural(m.nProds, 'producto')}</div></div>
         <div class="stats">${stat('Venta cortes', money(m.cutSales), 'ticket ' + money(m.ticket))}${stat('Venta productos', money(m.prodSales), plural(m.nProds, 'unidad', 'unidades'), 'violet')}${stat('Recibió el barbero', money(m.inBarber), '', 'steel')}${stat('Recibió la casa', money(m.inHouse))}</div></div>
-      <div class="panel"><div class="row"><h2>Liquidación</h2></div>
+      ${arr ? `<div class="panel"><div class="row"><h2>Arriendo de sillón</h2></div>
+        <div class="rows" style="border-top:1px solid var(--line)">
+          <div class="row"><div class="t"><b>Facturó</b><span>todo es suyo, no paga comisión</span></div><span class="num amt">${money(m.gross)}</span></div>
+          <div class="row"><div class="t"><b>Arriendo mensual</b><span>lo que te paga por el sillón</span></div><span class="num amt">${money(b.monthly_rent)}</span></div>
+          <div class="row" style="background:${pagado >= b.monthly_rent ? 'rgba(82,202,148,.06)' : 'rgba(239,118,118,.06)'}"><div class="t"><b>${mesActual()}</b><span>${pagado >= b.monthly_rent ? 'pagado' : pagado > 0 ? 'pago parcial' : 'sin pagar'}</span></div><span class="num amt ${pagado >= b.monthly_rent ? 'mint' : 'red'}" style="font-size:20px">${money(pagado)}</span></div>
+        </div></div>` : `<div class="panel"><div class="row"><h2>Liquidación</h2></div>
         <div class="rows" style="border-top:1px solid var(--line)">
           <div class="row"><div class="t"><b>Comisión ganada</b><span>${m.estimated ? 'estimada al 50%' : '50% cortes + 10% productos'}</span></div><span class="num amt">${money(m.earned)}</span></div>
           <div class="row"><div class="t"><b>Descontado de su deuda</b><span>efectivo que tenía sin entregar</span></div><span class="num amt red">${neg(m.recovered)}</span></div>
           <div class="row" style="background:rgba(82,202,148,.06)"><div class="t"><b>A pagar en mano</b><span>lo que se le entrega</span></div><span class="num amt mint" style="font-size:20px">${money(m.toPay)}</span></div>
-        </div></div>
+        </div></div>`}
     </div>
     ${cj ? `<div class="h2row"><h2>Su caja</h2><small>histórico completo, no del período</small></div>
     <div class="panel"><div class="rows">
@@ -1088,7 +1101,7 @@ function wireInline(box, save) {
     const amount = Number(amt.value), note = box.querySelector('.note-in').value.trim();
     if (!amount || amount <= 0) return toast('Ingresa un monto', 'err');
     ok.disabled = true;
-    try { if (await save(amount, note)) { box.remove(); st.debts = null; renderDebts(true); loadCaja(); loadPayHistory(); } }
+    try { if (await save(amount, note)) { box.remove(); st.debts = null; st.range = null; renderDebts(true); loadCaja(); loadArriendos(); loadPayHistory(); } }
     catch (e) { toast(e.message, 'err'); }
     finally { ok.disabled = false; }
   };
@@ -1128,14 +1141,56 @@ function openRetiroCaja(btn) {
   });
 }
 
+async function loadArriendos() {
+  const el = $('arrRows'); if (!el) return;
+  el.innerHTML = emptyRow('Cargando…');
+  try {
+    const rows = await api('arriendos_estado?select=*&order=barbero');
+    if (!Array.isArray(rows)) throw new Error('Respuesta inesperada');
+    if (!rows.length) { $('arrMeta').textContent = ''; el.innerHTML = emptyRow('Ningún barbero arrienda sillón.'); return; }
+    const porCobrar = sum(rows.filter(x => Number(x.pendiente) > 0), 'pendiente');
+    $('arrMeta').textContent = porCobrar > 0 ? 'Por cobrar ' + money(porCobrar) : 'Todo al día';
+    el.innerHTML = rows.map(x => {
+      const pend = Number(x.pendiente), pag = Number(x.pagado_este_mes);
+      return `<div class="row" data-arr="${esc(x.barber_id)}">
+        <div class="t"><b>${esc(x.barbero)}</b><span>${esc(x.sucursal || '')} · arriendo ${money(x.monthly_rent)} · ${mesActual()}</span></div>
+        <div class="r">${pend > 0
+          ? `<span class="num amt red">${pag > 0 ? 'faltan ' + money(pend) : money(pend)}</span><button class="btn sm ok" data-cobrar="${esc(x.barber_id)}" data-name="${esc(x.barbero)}" data-pend="${Math.round(pend)}">Registrar pago</button>`
+          : `<span class="tag ok">Pagado ${money(pag)}</span>`}</div></div>`;
+    }).join('');
+    el.querySelectorAll('[data-cobrar]').forEach(b => b.onclick = () => openCobroArriendo(b));
+  } catch (e) {
+    $('arrMeta').textContent = '';
+    el.innerHTML = emptyRow(/arriendos_estado|404/i.test(e.message || '') ? 'Falta correr arriendo.sql en Supabase.' : esc(e.message));
+  }
+}
+
+function openCobroArriendo(btn) {
+  const id = btn.dataset.cobrar, name = btn.dataset.name, pend = Number(btn.dataset.pend);
+  const box = openInline($('arrRows').querySelector(`[data-arr="${CSS.escape(id)}"]`), `
+    <input class="amount" type="number" inputmode="numeric" min="1" step="10000" value="${pend}" aria-label="Monto del arriendo">
+    <div class="chips"><button data-set="${pend}">Todo ${money(pend)}</button><button data-set="">Otro monto</button></div>
+    <div class="field"><label>Nota (opcional)</label><input class="input note-in" maxlength="80" placeholder="Efectivo, transferencia…"></div>
+    <div class="acts"><button class="btn" data-x>Cancelar</button><button class="btn ok" data-ok>Registrar pago</button></div>`);
+  wireInline(box, async (amount, note) => {
+    if (!confirm(`¿Registrar ${money(amount)} de arriendo de ${name} por ${mesActual()}?`)) return false;
+    const b = st.barbers.find(x => x.id === id);
+    await post('settlements', { barber_id: id, branch_id: b?.branch_id || null, amount,
+      kind: 'arriendo', period: new Date().toISOString().slice(0, 7) + '-01',
+      note: note || ('Arriendo ' + mesActual()) });
+    toast('Arriendo registrado');
+    return true;
+  });
+}
+
 async function loadPayHistory() {
   try {
     const [s, a] = await Promise.all([
       st.hasSettlements ? api('settlements?select=*&order=settled_at.desc&limit=20').catch(() => { st.hasSettlements = false; return []; }) : [],
       api('account_movements?select=*&kind=eq.payment&order=created_at.desc&limit=20').catch(() => [])
     ]);
-    const rows = [...s.map(x => ({ t: x.settled_at, who: x.barber_id, amt: x.amount, out: x.kind !== 'entrega',
-                    k: x.kind === 'retiro' ? 'Retiro del barbero' : x.kind === 'retiro_casa' ? 'Retiro de caja (tuyo)' : 'Entrega a la casa', note: x.note })),
+    const rows = [...s.map(x => ({ t: x.settled_at, who: x.barber_id, amt: x.amount, out: x.kind === 'retiro' || x.kind === 'retiro_casa',
+                    k: x.kind === 'retiro' ? 'Retiro del barbero' : x.kind === 'retiro_casa' ? 'Retiro de caja (tuyo)' : x.kind === 'arriendo' ? 'Arriendo de sillón' : 'Entrega a la casa', note: x.note })),
                   ...a.map(x => ({ t: x.created_at, who: x.barber_id, amt: x.amount, k: 'Abono cuenta personal', note: x.description }))]
       .sort((x, z) => String(z.t).localeCompare(String(x.t))).slice(0, 20);
     $('payHistory').innerHTML = rows.length ? rows.map(x => `<div class="row"><div class="t"><b>${esc(x.who ? barberName(x.who) : 'Caja')}</b><span>${x.k} · ${stamp(x.t)}${x.note && x.note !== 'Abono cuenta' ? ' · ' + esc(x.note) : ''}</span></div><span class="num amt ${x.out ? 'red' : 'mint'}">${x.out ? '-' : ''}${money(x.amt)}</span></div>`).join('') : emptyRow('Aún no hay entregas ni abonos registrados.');
