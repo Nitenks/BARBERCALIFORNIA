@@ -682,7 +682,7 @@ function route(name, setHash = true) {
 async function load(base) {
   try {
     if (base === 'inicio') { renderInicio(await ensureRange()); ensureDebts().then(() => renderPendientes()).catch(() => {}); ensureInventory().then(() => renderPendientes()).catch(() => {}); }
-    else if (base === 'barberos') { const r = await ensureRange(); st.detail ? renderBarberDetail(r) : renderBarberList(r); ensureDebts().then(() => { if (st.route === 'barberos' && !st.detail) renderBarberList(st.range); }).catch(() => {}); }
+    else if (base === 'barberos') { const r = await ensureRange(); st.detail ? renderBarberDetail(r) : renderBarberList(r); ensureDebts().then(() => { if (st.route !== 'barberos') return; if (st.detail) renderBarberDetail(st.range); else renderBarberList(st.range); }).catch(() => {}); }
     else if (base === 'caja') { renderCaja(await ensureRange()); loadCaja(); renderDebts(); loadPayHistory(); }
     else if (base === 'utilidad') { await loadUtilidad(); }
     else if (base === 'stock') { await loadStock(); }
@@ -734,12 +734,26 @@ async function ensureRange(force) {
   const key = st.from + '|' + st.to;
   if (!force && st.range?.key === key) return st.range;
   const q = `&business_date=gte.${st.from}&business_date=lte.${st.to}&order=business_date.asc,created_at.asc`;
-  const [cuts, products] = await Promise.all([apiAll('cuts?select=*' + q), apiAll('products?select=*' + q)]);
-  st.range = { key, from: st.from, to: st.to, cuts, products };
+  const sq = `&settled_at=gte.${st.from}T00:00:00&settled_at=lte.${st.to}T23:59:59&order=settled_at.asc`;
+  const [cuts, products, moves] = await Promise.all([
+    apiAll('cuts?select=*' + q), apiAll('products?select=*' + q),
+    apiAll('settlements?select=*' + sq).catch(() => [])
+  ]);
+  st.range = { key, from: st.from, to: st.to, cuts, products, moves };
   return st.range;
 }
 const scoped = rows => st.branch === 'all' ? rows : rows.filter(x => x.branch_id === st.branch);
 const cutEarned = x => x.base_commission != null ? Number(x.base_commission) : Number(x.price || 0) * 0.5;
+
+// Caja de un barbero: el efectivo que pasó por sus manos en el período
+function cajaBarbero(cuts, products, moves) {
+  const all = [...cuts, ...products];
+  const cobroEfectivo = sum(all.filter(x => x.payment_method === 'cash' && x.received_by === 'barber'), 'price');
+  const entregas = sum(moves.filter(x => x.kind === 'entrega'), 'amount');
+  const retiros  = sum(moves.filter(x => x.kind === 'retiro'),  'amount');
+  return { cobroEfectivo, entregas, retiros, nEntregas: moves.filter(x => x.kind === 'entrega').length,
+           nRetiros: moves.filter(x => x.kind === 'retiro').length };
+}
 
 function metrics(cuts, products) {
   const all = [...cuts, ...products];
@@ -944,6 +958,9 @@ function renderBarberDetail(r) {
 let lastReport = null;
 function renderReport(el, b, cuts, products, r, owner) {
   const m = metrics(cuts, products);
+  const misMoves = (r.moves || []).filter(x => x.barber_id === b.id);
+  const cj = r.moves ? cajaBarbero(cuts, products, misMoves) : null;
+  const deuda = Number(st.debts?.[b.id]?.debt || 0);
   const all = [...cuts.map(x => ({ ...x, _k:'cut' })), ...products.map(x => ({ ...x, _k:'prod' }))]
     .sort((a, z) => String(z.business_date).localeCompare(String(a.business_date)) || String(z.created_at).localeCompare(String(a.created_at)));
   lastReport = { b, m, all, from: r.from, to: r.to };
@@ -963,6 +980,13 @@ function renderReport(el, b, cuts, products, r, owner) {
           <div class="row" style="background:rgba(82,202,148,.06)"><div class="t"><b>A pagar en mano</b><span>lo que se le entrega</span></div><span class="num amt mint" style="font-size:20px">${money(m.toPay)}</span></div>
         </div></div>
     </div>
+    ${cj ? `<div class="h2row"><h2>Su caja</h2><small>efectivo del período</small></div>
+    <div class="panel"><div class="rows">
+      <div class="row"><div class="t"><b>Cobró en efectivo</b><span>plata que quedó en sus manos</span></div><span class="num amt">${money(cj.cobroEfectivo)}</span></div>
+      <div class="row"><div class="t"><b>Entregó a la casa</b><span>${plural(cj.nEntregas, 'entrega')}</span></div><span class="num amt mint">${money(cj.entregas)}</span></div>
+      <div class="row"><div class="t"><b>Retiró de la caja</b><span>${plural(cj.nRetiros, 'retiro')}</span></div><span class="num amt red">${cj.retiros ? neg(cj.retiros) : money(0)}</span></div>
+      <div class="row" style="background:rgba(239,118,118,.06)"><div class="t"><b>Debe a la casa hoy</b><span>saldo actual, no solo del período</span></div><span class="num amt ${deuda > 0 ? 'red' : 'mint'}" style="font-size:20px">${money(deuda)}</span></div>
+    </div></div>` : ''}
     <div class="h2row"><h2>Medios de pago</h2><small>${money(m.gross)}</small></div>
     <div class="panel">${methodsBlock(m)}</div>
     <div class="h2row"><h2>Detalle</h2><small>${plural(all.length, 'movimiento')}</small></div>
